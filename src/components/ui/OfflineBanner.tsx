@@ -31,7 +31,7 @@ export function OfflineBanner({
           </p>
           <p className="text-xs text-[#9A3412]/80">
             {message ||
-              `Unable to reach the catalogsearch-ml service at ${API_BASE_URL}. Start the FastAPI server and try again.`}
+              `Unable to reach the ilectronic ML service at ${API_BASE_URL}. Start the FastAPI server and try again.`}
           </p>
         </div>
       </div>

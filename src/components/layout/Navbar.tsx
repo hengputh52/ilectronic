@@ -36,7 +36,7 @@ export function Navbar() {
         <Link
           to="/"
           className="inline-flex items-center focus-visible:outline-none"
-          aria-label="CatalogSearch home"
+          aria-label="ilectronic home"
         >
           <BrandLogo size="md" />
         </Link>

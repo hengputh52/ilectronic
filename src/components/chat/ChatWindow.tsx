@@ -246,7 +246,7 @@ export function ChatWindow({
 
           {!isDrawer && (
             <p className="mt-2.5 text-center text-[11px] text-[#9CA3AF]">
-              AI Assistant recommendations are grounded in live CatalogSearch specs · Press Enter to send
+              AI Assistant recommendations are grounded in live ilectronic specs · Press Enter to send
             </p>
           )}
         </form>

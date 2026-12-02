@@ -87,7 +87,7 @@ async function requestJson<T>(
       throw new ApiError('Request timed out or was cancelled.', { isOffline: false })
     }
     throw new ApiError(
-      `Unable to reach CatalogSearch ML backend at ${API_BASE_URL}. Verify catalogsearch-ml is running.`,
+      `Unable to reach the ilectronic ML backend at ${API_BASE_URL}. Verify the FastAPI server is running.`,
       { isOffline: true }
     )
   } finally {

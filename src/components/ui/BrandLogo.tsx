@@ -58,7 +58,7 @@ export function BrandLogo({
         <span
           className={`font-display font-semibold tracking-tight text-[#111315] ${textSizes[size]}`}
         >
-          Catalog<span className="font-medium text-[#6B7280]">Search</span>
+          ilectronic
         </span>
       )}
     </span>
