@@ -4,9 +4,10 @@ import {
   BatteryCharging,
   Headphones,
   Laptop,
-  RotateCcw,
+  Plus,
   Scale,
   Sparkles,
+  Square,
 } from 'lucide-react'
 import { useChat } from '../../context/chatContextDef'
 import { BrandLogo } from '../ui/BrandLogo'
@@ -51,19 +52,22 @@ export function ChatWindow({
   const {
     messages,
     isSending,
+    isLoadingConversation,
     error,
     draftInput,
+    activeConversationTitle,
     setDraftInput,
     sendMessage,
-    clearSession,
+    stopStreaming,
+    startNewConversation,
   } = useChat()
 
   const isDrawer = variant === 'drawer'
   const scrollEndRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages, isSending])
+    scrollEndRef.current?.scrollIntoView({ behavior: isSending ? 'auto' : 'smooth' })
+  }, [messages, isSending, isLoadingConversation])
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -80,6 +84,8 @@ export function ChatWindow({
     }
   }
 
+  const hasStreamingBubble = messages.some((m) => m.isStreaming)
+
   return (
     <div
       className={`flex h-full flex-col overflow-hidden bg-white ${
@@ -88,17 +94,17 @@ export function ChatWindow({
     >
       {/* Compact Header Only Inside Drawer */}
       {isDrawer && (
-        <div className="flex items-center justify-between border-b border-[#E5E7EB] px-4 py-3">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-[#111315]" strokeWidth={1.75} />
-            <span className="text-sm font-semibold text-[#111315]">
-              AI Assistant
+        <div className="flex items-center justify-between gap-2 border-b border-[#E5E7EB] px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#111315]" strokeWidth={1.75} />
+            <span className="truncate text-xs font-semibold text-[#111315]">
+              {activeConversationTitle || 'New conversation'}
             </span>
           </div>
 
           {messages.length > 0 && (
-            <Button variant="ghost" size="sm" onClick={clearSession}>
-              <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} />
+            <Button variant="ghost" size="sm" onClick={startNewConversation} className="h-7 px-2.5 text-[11px]">
+              <Plus className="h-3.5 w-3.5" strokeWidth={2} />
               New chat
             </Button>
           )}
@@ -114,7 +120,18 @@ export function ChatWindow({
               : 'max-w-5xl px-4 py-8 sm:px-8 sm:py-10'
           }`}
         >
-          {messages.length === 0 ? (
+          {isLoadingConversation ? (
+            <div className="space-y-6 py-4">
+              <div className="flex justify-end">
+                <div className="skeleton-shimmer h-11 w-2/3 max-w-sm rounded-3xl" />
+              </div>
+              <div className="space-y-3">
+                <div className="skeleton-shimmer h-5 w-32 rounded-full" />
+                <div className="skeleton-shimmer h-20 w-full max-w-2xl rounded-2xl" />
+                <div className="skeleton-shimmer h-28 w-full max-w-2xl rounded-2xl" />
+              </div>
+            </div>
+          ) : messages.length === 0 ? (
             <div
               className={`mx-auto flex flex-col items-center justify-center text-center ${
                 isDrawer ? 'max-w-md py-6' : 'max-w-2xl py-10 sm:py-16'
@@ -137,7 +154,7 @@ export function ChatWindow({
                 Ask for side-by-side comparisons, compatibility checks, or tailored picks grounded directly in the hardware catalog.
               </p>
 
-              {/* Minimalist Dribbble Prompt Cards */}
+              {/* Minimalist Prompt Cards */}
               <div
                 className={`mt-8 grid w-full gap-3 text-left ${
                   isDrawer ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
@@ -181,7 +198,7 @@ export function ChatWindow({
             </div>
           )}
 
-          {isSending && (
+          {isSending && !hasStreamingBubble && (
             <div className="mt-6 flex items-center gap-3">
               <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#F3F4F6] text-[#111315]">
                 <Sparkles className="h-3.5 w-3.5 animate-pulse" strokeWidth={1.75} />
@@ -229,24 +246,39 @@ export function ChatWindow({
               value={draftInput}
               onChange={(e) => setDraftInput(e.target.value)}
               onKeyDown={handleKeyDown}
+              disabled={isLoadingConversation}
               placeholder="Ask anything about electronics, specs, or comparisons..."
-              className="max-h-36 min-h-[40px] flex-1 resize-none bg-transparent py-2 text-sm text-[#111315] placeholder:text-[#9CA3AF] focus:outline-none sm:text-[15px]"
+              className="max-h-36 min-h-[40px] flex-1 resize-none bg-transparent py-2 text-sm text-[#111315] placeholder:text-[#9CA3AF] focus:outline-none disabled:opacity-50 sm:text-[15px]"
             />
-            <Button
-              type="submit"
-              variant="primary"
-              size="sm"
-              disabled={!draftInput.trim() || isSending}
-              aria-label="Send message"
-              className="h-10 w-10 shrink-0 p-0"
-            >
-              <ArrowUp className="h-4 w-4" strokeWidth={2} />
-            </Button>
+            {isSending ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={stopStreaming}
+                aria-label="Stop generating"
+                title="Stop generating"
+                className="h-10 w-10 shrink-0 p-0"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" strokeWidth={2} />
+              </Button>
+            ) : (
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                disabled={!draftInput.trim() || isLoadingConversation}
+                aria-label="Send message"
+                className="h-10 w-10 shrink-0 p-0"
+              >
+                <ArrowUp className="h-4 w-4" strokeWidth={2} />
+              </Button>
+            )}
           </div>
 
           {!isDrawer && (
             <p className="mt-2.5 text-center text-[11px] text-[#9CA3AF]">
-              AI Assistant recommendations are grounded in live ilectronic specs · Press Enter to send
+              AI Assistant responses stream live &amp; cite verified ilectronic specs · Press Enter to send
             </p>
           )}
         </form>

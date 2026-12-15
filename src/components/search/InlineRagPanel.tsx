@@ -13,6 +13,7 @@ interface InlineRagPanelProps {
   grounded?: boolean
   retrievedProducts: Product[]
   latencyMs?: number
+  conversationId?: string | null
 }
 
 export function InlineRagPanel({
@@ -21,6 +22,7 @@ export function InlineRagPanel({
   grounded,
   retrievedProducts,
   latencyMs,
+  conversationId,
 }: InlineRagPanelProps) {
   const { seedFromInlineRag, openDrawer } = useChat()
   const navigate = useNavigate()
@@ -32,6 +34,7 @@ export function InlineRagPanel({
       retrieved_products: retrievedProducts,
       grounded,
       latency_ms: latencyMs,
+      conversation_id: conversationId,
     })
     if (fullPage) {
       navigate('/chat')

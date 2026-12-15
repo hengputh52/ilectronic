@@ -1,15 +1,34 @@
+import {
+  clearStoredSession,
+  loadStoredSession,
+  saveStoredSession,
+  toStoredSession,
+  type StoredAuthSession,
+} from './authStorage'
 import { encodeProductId } from './format'
 import type {
   AnalyticsResponse,
+  AuthResponse,
   CategoryFacet,
+  ChatMessageItem,
   ChatRequest,
   ChatResponse,
+  ChatStreamCallbacks,
   ClassifyRequest,
   ClassifyResponse,
+  ClearHistoryResponse,
+  ConversationCreateRequest,
+  ConversationDetail,
+  ConversationListResponse,
+  ConversationRenameRequest,
+  ConversationSummary,
   FeedbackRequest,
   FeedbackResponse,
   HealthResponse,
   IntentLabel,
+  LatestSearchResponse,
+  LoginRequest,
+  LogoutRequest,
   ModelInfoResponse,
   Product,
   ProductListParams,
@@ -18,8 +37,12 @@ import type {
   QueryRequest,
   QueryResponse,
   RetrievalMethod,
+  SearchHistoryItem,
+  SearchHistoryListResponse,
   SearchRequest,
   SearchResponse,
+  SignupRequest,
+  UserPublic,
 } from '../types/api'
 
 const RAW_BASE_URL =
@@ -32,7 +55,10 @@ export class ApiError extends Error {
   isOffline: boolean
   detail?: string
 
-  constructor(message: string, options?: { status?: number; isOffline?: boolean; detail?: string }) {
+  constructor(
+    message: string,
+    options?: { status?: number; isOffline?: boolean; detail?: string }
+  ) {
     super(message)
     this.name = 'ApiError'
     this.status = options?.status
@@ -41,44 +67,223 @@ export class ApiError extends Error {
   }
 }
 
-async function requestJson<T>(
-  path: string,
-  init?: RequestInit & { timeoutMs?: number }
-): Promise<T> {
-  const { timeoutMs = 15000, ...fetchInit } = init ?? {}
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+/* ─── Auth Token Bridge & Single-Flight 401 Refresh ─── */
 
-  // Support external signal alongside timeout
-  if (fetchInit.signal) {
-    fetchInit.signal.addEventListener('abort', () => controller.abort(), { once: true })
+interface AuthCallbacks {
+  onSessionRefreshed?: (session: StoredAuthSession) => void
+  onAuthExpired?: () => void
+}
+
+let authCallbacks: AuthCallbacks = {}
+let inFlightRefresh: Promise<StoredAuthSession | null> | null = null
+
+export function registerApiAuthCallbacks(callbacks: AuthCallbacks): () => void {
+  authCallbacks = callbacks
+  return () => {
+    if (authCallbacks === callbacks) {
+      authCallbacks = {}
+    }
+  }
+}
+
+function getStoredAccessToken(): string | null {
+  return loadStoredSession()?.accessToken ?? null
+}
+
+function getStoredRefreshToken(): string | null {
+  return loadStoredSession()?.refreshToken ?? null
+}
+
+async function refreshSessionOnce(): Promise<StoredAuthSession | null> {
+  if (inFlightRefresh) {
+    return inFlightRefresh
   }
 
+  const refreshToken = getStoredRefreshToken()
+  if (!refreshToken) {
+    return null
+  }
+
+  inFlightRefresh = (async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/auth/refresh`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      })
+
+      if (!res.ok) {
+        return null
+      }
+
+      const data = (await res.json()) as AuthResponse
+      const nextSession = toStoredSession(data)
+      saveStoredSession(nextSession)
+      authCallbacks.onSessionRefreshed?.(nextSession)
+      return nextSession
+    } catch {
+      return null
+    } finally {
+      inFlightRefresh = null
+    }
+  })()
+
+  return inFlightRefresh
+}
+
+function handleExpiredAuth() {
+  clearStoredSession()
+  authCallbacks.onAuthExpired?.()
+}
+
+async function extractErrorDetail(res: Response): Promise<string> {
+  let detail = res.statusText || `HTTP ${res.status}`
   try {
-    const res = await fetch(`${API_BASE_URL}${path}`, {
-      ...fetchInit,
-      signal: controller.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(fetchInit.headers ?? {}),
-      },
-    })
+    const errBody = (await res.json()) as {
+      detail?: string | Array<{ loc?: Array<string | number>; msg?: string }>
+      message?: string
+    }
+    if (typeof errBody.detail === 'string' && errBody.detail.trim()) {
+      detail = errBody.detail
+    } else if (Array.isArray(errBody.detail) && errBody.detail.length > 0) {
+      detail = errBody.detail
+        .map((item) => {
+          const field = Array.isArray(item.loc)
+            ? item.loc[item.loc.length - 1]
+            : undefined
+          const msg = item.msg || 'Invalid value'
+          return field && field !== 'body' ? `${String(field)}: ${msg}` : msg
+        })
+        .join('; ')
+    } else if (typeof errBody.message === 'string' && errBody.message.trim()) {
+      detail = errBody.message
+    }
+  } catch {
+    // ignore JSON parse errors on error response
+  }
+  return detail
+}
+
+interface ExtendedRequestInit extends RequestInit {
+  timeoutMs?: number
+  skipAuth?: boolean
+  requireAuth?: boolean
+  suppressAuthRedirect?: boolean
+}
+
+function buildHeaders(
+  baseHeaders: HeadersInit | undefined,
+  accessToken: string | null,
+  skipAuth: boolean,
+  extra?: Record<string, string>
+): Headers {
+  const headers = new Headers(baseHeaders)
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+  if (extra) {
+    for (const [k, v] of Object.entries(extra)) {
+      headers.set(k, v)
+    }
+  }
+  if (!skipAuth && accessToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${accessToken}`)
+  }
+  return headers
+}
+
+async function fetchWithAuthRetry(
+  path: string,
+  options: ExtendedRequestInit & { extraHeaders?: Record<string, string> }
+): Promise<Response> {
+  const {
+    timeoutMs = 15000,
+    skipAuth = false,
+    requireAuth = false,
+    suppressAuthRedirect = false,
+    extraHeaders,
+    ...fetchInit
+  } = options
+
+  const attempt = async (accessToken: string | null): Promise<Response> => {
+    const controller = new AbortController()
+    const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null
+
+    const onExternalAbort = () => controller.abort()
+    if (fetchInit.signal) {
+      if (fetchInit.signal.aborted) {
+        controller.abort()
+      } else {
+        fetchInit.signal.addEventListener('abort', onExternalAbort, { once: true })
+      }
+    }
+
+    try {
+      const headers = buildHeaders(
+        fetchInit.headers,
+        accessToken,
+        skipAuth,
+        extraHeaders
+      )
+      return await fetch(`${API_BASE_URL}${path}`, {
+        ...fetchInit,
+        signal: controller.signal,
+        headers,
+      })
+    } finally {
+      if (timer) clearTimeout(timer)
+      if (fetchInit.signal) {
+        fetchInit.signal.removeEventListener('abort', onExternalAbort)
+      }
+    }
+  }
+
+  const initialToken = skipAuth ? null : getStoredAccessToken()
+  let res = await attempt(initialToken)
+
+  if (res.status === 401 && !skipAuth) {
+    const hadSession = Boolean(initialToken || getStoredRefreshToken())
+    if (getStoredRefreshToken()) {
+      const refreshed = await refreshSessionOnce()
+      if (refreshed?.accessToken) {
+        res = await attempt(refreshed.accessToken)
+      }
+    }
+
+    if (res.status === 401 && !suppressAuthRedirect && (hadSession || requireAuth)) {
+      handleExpiredAuth()
+    }
+  }
+
+  return res
+}
+
+async function requestJson<T>(
+  path: string,
+  init?: ExtendedRequestInit
+): Promise<T> {
+  try {
+    const res = await fetchWithAuthRetry(path, init ?? {})
 
     if (!res.ok) {
-      let detail = res.statusText
-      try {
-        const errBody = (await res.json()) as { detail?: string; message?: string }
-        detail = errBody.detail || errBody.message || detail
-      } catch {
-        // ignore JSON parse errors on error response
-      }
-      throw new ApiError(`API ${res.status}: ${detail}`, {
+      const detail = await extractErrorDetail(res)
+      throw new ApiError(detail, {
         status: res.status,
         detail,
       })
     }
 
-    return (await res.json()) as T
+    if (res.status === 204) {
+      return undefined as T
+    }
+
+    const text = await res.text()
+    if (!text) {
+      return undefined as T
+    }
+    return JSON.parse(text) as T
   } catch (err) {
     if (err instanceof ApiError) {
       throw err
@@ -90,14 +295,20 @@ async function requestJson<T>(
       `Unable to reach the ilectronic ML backend at ${API_BASE_URL}. Verify the FastAPI server is running.`,
       { isOffline: true }
     )
-  } finally {
-    clearTimeout(timer)
   }
 }
 
 function normalizeIntent(raw: unknown): IntentLabel {
   const str = String(raw ?? 'search').toLowerCase()
   return str === 'info' || str === 'rag' || str === 'advisory' ? 'info' : 'search'
+}
+
+function normalizeMethod(raw: unknown): RetrievalMethod | null {
+  const str = String(raw ?? '').toLowerCase()
+  if (str === 'hybrid' || str === 'bm25' || str === 'tfidf' || str === 'dense') {
+    return str
+  }
+  return null
 }
 
 function normalizeProduct(raw: Record<string, unknown>): ProductSearchResult {
@@ -149,8 +360,229 @@ function normalizeProduct(raw: Record<string, unknown>): ProductSearchResult {
   }
 }
 
+function normalizeSearchHistoryItem(
+  raw: Record<string, unknown>
+): SearchHistoryItem {
+  return {
+    id: Number(raw.id),
+    query: String(raw.query ?? ''),
+    intent: raw.intent != null ? String(raw.intent) : null,
+    route: raw.route != null ? String(raw.route) : null,
+    method: normalizeMethod(raw.method),
+    category: raw.category != null && String(raw.category).trim() ? String(raw.category) : null,
+    max_price:
+      typeof raw.max_price === 'number' && !Number.isNaN(raw.max_price)
+        ? raw.max_price
+        : null,
+    result_count: typeof raw.result_count === 'number' ? raw.result_count : 0,
+    conversation_id:
+      typeof raw.conversation_id === 'string' ? raw.conversation_id : null,
+    created_at: String(raw.created_at ?? ''),
+  }
+}
+
+/* ─── Auth Endpoints ─── */
+
+export async function authSignup(payload: SignupRequest): Promise<AuthResponse> {
+  return requestJson<AuthResponse>('/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    skipAuth: true,
+    timeoutMs: 12000,
+  })
+}
+
+export async function authLogin(payload: LoginRequest): Promise<AuthResponse> {
+  return requestJson<AuthResponse>('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    skipAuth: true,
+    timeoutMs: 12000,
+  })
+}
+
+export async function authRefresh(refreshToken: string): Promise<AuthResponse> {
+  return requestJson<AuthResponse>('/auth/refresh', {
+    method: 'POST',
+    body: JSON.stringify({ refresh_token: refreshToken }),
+    skipAuth: true,
+    timeoutMs: 10000,
+  })
+}
+
+export async function authLogout(payload?: LogoutRequest): Promise<void> {
+  await requestJson<void>('/auth/logout', {
+    method: 'POST',
+    body: JSON.stringify(payload ?? {}),
+    suppressAuthRedirect: true,
+    timeoutMs: 8000,
+  })
+}
+
+export async function getCurrentUser(options?: {
+  suppressAuthRedirect?: boolean
+}): Promise<UserPublic> {
+  return requestJson<UserPublic>('/auth/me', {
+    requireAuth: true,
+    suppressAuthRedirect: options?.suppressAuthRedirect,
+    timeoutMs: 8000,
+  })
+}
+
+/* ─── Conversations Endpoints ─── */
+
+export async function getConversations(params?: {
+  limit?: number
+  offset?: number
+}): Promise<ConversationListResponse> {
+  const qs = new URLSearchParams()
+  if (params?.limit != null) qs.set('limit', String(params.limit))
+  if (params?.offset != null) qs.set('offset', String(params.offset))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  const data = await requestJson<ConversationListResponse>(`/conversations${suffix}`, {
+    requireAuth: true,
+    timeoutMs: 10000,
+  })
+  return {
+    total: typeof data.total === 'number' ? data.total : data.items?.length ?? 0,
+    items: Array.isArray(data.items) ? data.items : [],
+  }
+}
+
+export async function createConversation(
+  payload?: ConversationCreateRequest
+): Promise<ConversationSummary> {
+  return requestJson<ConversationSummary>('/conversations', {
+    method: 'POST',
+    body: JSON.stringify(payload ?? {}),
+    requireAuth: true,
+    timeoutMs: 10000,
+  })
+}
+
+export async function getConversationById(
+  conversationId: string
+): Promise<ConversationDetail> {
+  const data = await requestJson<Record<string, unknown>>(
+    `/conversations/${encodeURIComponent(conversationId)}`,
+    {
+      requireAuth: true,
+      timeoutMs: 12000,
+    }
+  )
+
+  const rawMessages = Array.isArray(data.messages) ? data.messages : []
+  const messages: ChatMessageItem[] = rawMessages.map((entry) => {
+    const m = entry as Record<string, unknown>
+    const rawCited = Array.isArray(m.retrieved_products) ? m.retrieved_products : []
+    return {
+      id: Number(m.id ?? 0),
+      role: m.role === 'user' ? 'user' : 'assistant',
+      content: String(m.content ?? ''),
+      retrieved_products: rawCited.map((p) =>
+        normalizeProduct(p as Record<string, unknown>)
+      ),
+      grounded: typeof m.grounded === 'boolean' ? m.grounded : null,
+      created_at: String(m.created_at ?? ''),
+    }
+  })
+
+  return {
+    id: String(data.id ?? conversationId),
+    title: String(data.title ?? 'Conversation'),
+    created_at: String(data.created_at ?? ''),
+    updated_at: String(data.updated_at ?? ''),
+    messages,
+  }
+}
+
+export async function renameConversation(
+  conversationId: string,
+  payload: ConversationRenameRequest
+): Promise<ConversationSummary> {
+  return requestJson<ConversationSummary>(
+    `/conversations/${encodeURIComponent(conversationId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+      requireAuth: true,
+      timeoutMs: 10000,
+    }
+  )
+}
+
+export async function deleteConversation(conversationId: string): Promise<void> {
+  await requestJson<void>(`/conversations/${encodeURIComponent(conversationId)}`, {
+    method: 'DELETE',
+    requireAuth: true,
+    timeoutMs: 10000,
+  })
+}
+
+/* ─── Search History Endpoints ─── */
+
+export async function getSearchHistory(params?: {
+  limit?: number
+  offset?: number
+}): Promise<SearchHistoryListResponse> {
+  const qs = new URLSearchParams()
+  if (params?.limit != null) qs.set('limit', String(params.limit))
+  if (params?.offset != null) qs.set('offset', String(params.offset))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  const data = await requestJson<Record<string, unknown>>(
+    `/history/searches${suffix}`,
+    {
+      requireAuth: true,
+      timeoutMs: 10000,
+    }
+  )
+  const rawItems = Array.isArray(data.items) ? data.items : []
+  return {
+    total: typeof data.total === 'number' ? data.total : rawItems.length,
+    items: rawItems.map((item) =>
+      normalizeSearchHistoryItem(item as Record<string, unknown>)
+    ),
+  }
+}
+
+export async function getLatestSearch(): Promise<SearchHistoryItem | null> {
+  const data = await requestJson<LatestSearchResponse | Record<string, unknown>>(
+    '/history/searches/latest',
+    {
+      requireAuth: true,
+      timeoutMs: 10000,
+    }
+  )
+  const rawSearch = (data as Record<string, unknown>)?.search
+  if (!rawSearch || typeof rawSearch !== 'object') {
+    return null
+  }
+  return normalizeSearchHistoryItem(rawSearch as Record<string, unknown>)
+}
+
+export async function deleteSearchHistoryItem(searchId: number): Promise<void> {
+  await requestJson<void>(`/history/searches/${searchId}`, {
+    method: 'DELETE',
+    requireAuth: true,
+    timeoutMs: 8000,
+  })
+}
+
+export async function clearSearchHistory(): Promise<ClearHistoryResponse> {
+  return requestJson<ClearHistoryResponse>('/history/searches', {
+    method: 'DELETE',
+    requireAuth: true,
+    timeoutMs: 8000,
+  })
+}
+
+/* ─── Health, Classification, Search & RAG ─── */
+
 export async function getHealth(): Promise<HealthResponse> {
-  return requestJson<HealthResponse>('/health', { timeoutMs: 6000 })
+  return requestJson<HealthResponse>('/health', {
+    timeoutMs: 6000,
+    suppressAuthRedirect: true,
+  })
 }
 
 export async function classifyQuery(
@@ -162,6 +594,7 @@ export async function classifyQuery(
     body: JSON.stringify(payload),
     signal,
     timeoutMs: 8000,
+    suppressAuthRedirect: true,
   })
   return {
     label: normalizeIntent(data.label ?? data.intent),
@@ -239,6 +672,13 @@ export async function runUnifiedQuery(payload: QueryRequest): Promise<QueryRespo
         ? data.grounded
         : undefined
 
+  const conversationId =
+    typeof data.conversation_id === 'string'
+      ? data.conversation_id
+      : typeof nestedObj?.conversation_id === 'string'
+        ? nestedObj.conversation_id
+        : null
+
   return {
     query: String(data.query ?? payload.query),
     route,
@@ -258,6 +698,7 @@ export async function runUnifiedQuery(payload: QueryRequest): Promise<QueryRespo
     retrieved_products: rawCited.map((item) =>
       normalizeProduct(item as Record<string, unknown>)
     ),
+    conversation_id: conversationId,
   }
 }
 
@@ -280,7 +721,12 @@ export async function searchProducts(payload: SearchRequest): Promise<SearchResp
     method: (data.method as RetrievalMethod | undefined) ?? payload.method ?? 'hybrid',
     results: rawResults.map((item) => normalizeProduct(item as Record<string, unknown>)),
     latency_ms: typeof data.latency_ms === 'number' ? data.latency_ms : elapsed,
-    total: typeof data.total === 'number' ? data.total : rawResults.length,
+    total:
+      typeof data.count === 'number'
+        ? data.count
+        : typeof data.total === 'number'
+          ? data.total
+          : rawResults.length,
   }
 }
 
@@ -303,8 +749,228 @@ export async function chatAdvisor(payload: ChatRequest): Promise<ChatResponse> {
     ),
     grounded: Boolean(data.grounded),
     latency_ms: typeof data.latency_ms === 'number' ? data.latency_ms : elapsed,
+    conversation_id:
+      typeof data.conversation_id === 'string' ? data.conversation_id : null,
   }
 }
+
+export async function streamChatAdvisor(
+  payload: ChatRequest,
+  callbacks?: ChatStreamCallbacks,
+  signal?: AbortSignal
+): Promise<ChatResponse> {
+  const started = performance.now()
+
+  let res: Response
+  try {
+    res = await fetchWithAuthRetry('/chat/stream', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+      timeoutMs: 60000,
+      extraHeaders: {
+        Accept: 'text/event-stream',
+      },
+    })
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError('Response generation was stopped.', { isOffline: false })
+    }
+    throw new ApiError(
+      `Unable to reach the ilectronic ML backend at ${API_BASE_URL}. Verify the FastAPI server is running.`,
+      { isOffline: true }
+    )
+  }
+
+  if (!res.ok) {
+    const detail = await extractErrorDetail(res)
+    throw new ApiError(detail, {
+      status: res.status,
+      detail,
+    })
+  }
+
+  const contentType = res.headers.get('content-type') || ''
+  if (!res.body || contentType.includes('application/json')) {
+    const data = (await res.json()) as Record<string, unknown>
+    const rawCited = Array.isArray(data.retrieved_products)
+      ? data.retrieved_products
+      : []
+    const normalized: ChatResponse = {
+      answer: String(data.answer ?? data.response ?? ''),
+      retrieved_products: rawCited.map((item) =>
+        normalizeProduct(item as Record<string, unknown>)
+      ),
+      grounded: Boolean(data.grounded),
+      latency_ms: performance.now() - started,
+      conversation_id:
+        typeof data.conversation_id === 'string' ? data.conversation_id : null,
+    }
+    callbacks?.onSources?.({
+      retrieved_products: normalized.retrieved_products,
+      conversation_id: normalized.conversation_id,
+    })
+    callbacks?.onDone?.(normalized)
+    return normalized
+  }
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+  let accumulatedText = ''
+  let retrievedProducts: Product[] = []
+  let grounded = false
+  let conversationId: string | null = payload.conversation_id ?? null
+  let doneReceived = false
+
+  const processEventBlock = (block: string) => {
+    const trimmedBlock = block.trim()
+    if (!trimmedBlock) return
+
+    let eventName = 'message'
+    const dataLines: string[] = []
+
+    for (const rawLine of trimmedBlock.split(/\r?\n/)) {
+      if (rawLine.startsWith('event:')) {
+        eventName = rawLine.slice(6).trim()
+      } else if (rawLine.startsWith('data:')) {
+        dataLines.push(rawLine.slice(5).trimStart())
+      }
+    }
+
+    if (dataLines.length === 0) return
+    const rawData = dataLines.join('\n')
+    if (rawData === '[DONE]') return
+
+    let parsed: Record<string, unknown>
+    try {
+      parsed = JSON.parse(rawData) as Record<string, unknown>
+    } catch {
+      if (eventName === 'token') {
+        accumulatedText += rawData
+        callbacks?.onToken?.(rawData)
+      }
+      return
+    }
+
+    if (typeof parsed.conversation_id === 'string' && parsed.conversation_id) {
+      conversationId = parsed.conversation_id
+    }
+
+    if (eventName === 'sources') {
+      const rawProducts = Array.isArray(parsed.retrieved_products)
+        ? parsed.retrieved_products
+        : []
+      retrievedProducts = rawProducts.map((item) =>
+        normalizeProduct(item as Record<string, unknown>)
+      )
+      callbacks?.onSources?.({
+        retrieved_products: retrievedProducts,
+        conversation_id: conversationId,
+      })
+      return
+    }
+
+    if (eventName === 'token') {
+      const chunk =
+        typeof parsed.token === 'string'
+          ? parsed.token
+          : typeof parsed.delta === 'string'
+            ? parsed.delta
+            : typeof parsed.content === 'string'
+              ? parsed.content
+              : ''
+      if (chunk) {
+        accumulatedText += chunk
+        callbacks?.onToken?.(chunk)
+      }
+      return
+    }
+
+    if (eventName === 'done') {
+      doneReceived = true
+      if (typeof parsed.answer === 'string') {
+        accumulatedText = parsed.answer
+      }
+      if (typeof parsed.grounded === 'boolean') {
+        grounded = parsed.grounded
+      }
+      if (Array.isArray(parsed.retrieved_products)) {
+        retrievedProducts = parsed.retrieved_products.map((item) =>
+          normalizeProduct(item as Record<string, unknown>)
+        )
+      }
+      callbacks?.onDone?.({
+        answer: accumulatedText,
+        retrieved_products: retrievedProducts,
+        grounded,
+        latency_ms: performance.now() - started,
+        conversation_id: conversationId,
+      })
+      return
+    }
+
+    if (eventName === 'error') {
+      const msg =
+        typeof parsed.detail === 'string'
+          ? parsed.detail
+          : typeof parsed.error === 'string'
+            ? parsed.error
+            : typeof parsed.message === 'string'
+              ? parsed.message
+              : 'Streaming error from AI Assistant.'
+      throw new ApiError(msg, { detail: msg })
+    }
+  }
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+
+      buffer += decoder.decode(value, { stream: true })
+      const blocks = buffer.split(/\r?\n\r?\n/)
+      buffer = blocks.pop() ?? ''
+
+      for (const block of blocks) {
+        processEventBlock(block)
+      }
+    }
+
+    buffer += decoder.decode()
+    if (buffer.trim()) {
+      processEventBlock(buffer)
+    }
+  } catch (err) {
+    if (err instanceof ApiError) {
+      throw err
+    }
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError('Response generation was stopped.', { isOffline: false })
+    }
+    throw new ApiError(
+      err instanceof Error ? err.message : 'Lost connection while streaming response.'
+    )
+  } finally {
+    reader.releaseLock()
+  }
+
+  const finalResponse: ChatResponse = {
+    answer: accumulatedText,
+    retrieved_products: retrievedProducts,
+    grounded,
+    latency_ms: performance.now() - started,
+    conversation_id: conversationId,
+  }
+
+  if (!doneReceived) {
+    callbacks?.onDone?.(finalResponse)
+  }
+
+  return finalResponse
+}
+
+/* ─── Catalog, Model Info, Analytics & Feedback ─── */
 
 export async function getProducts(
   params: ProductListParams = {}

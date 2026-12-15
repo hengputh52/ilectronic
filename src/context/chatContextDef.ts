@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { Product } from '../types/api'
+import type { ConversationSummary, Product } from '../types/api'
 
 export interface AdvisorMessage {
   id: string
@@ -9,6 +9,7 @@ export interface AdvisorMessage {
   retrieved_products?: Product[]
   latency_ms?: number
   timestamp: string
+  isStreaming?: boolean
 }
 
 export interface ChatContextValue {
@@ -17,17 +18,30 @@ export interface ChatContextValue {
   error: string | null
   isDrawerOpen: boolean
   draftInput: string
+  conversations: ConversationSummary[]
+  activeConversationId: string | null
+  activeConversationTitle: string | null
+  isLoadingConversations: boolean
+  isLoadingConversation: boolean
+  conversationsError: string | null
   setDraftInput: (value: string) => void
   openDrawer: (prefillPrompt?: string) => void
   closeDrawer: () => void
   sendMessage: (query: string) => Promise<void>
+  stopStreaming: () => void
   clearSession: () => void
+  startNewConversation: () => void
+  refreshConversations: () => Promise<void>
+  selectConversation: (conversationId: string) => Promise<void>
+  renameConversationItem: (conversationId: string, title: string) => Promise<void>
+  deleteConversationItem: (conversationId: string) => Promise<void>
   seedFromInlineRag: (payload: {
     query: string
     answer: string
     retrieved_products: Product[]
     grounded?: boolean
     latency_ms?: number
+    conversation_id?: string | null
   }) => void
 }
 

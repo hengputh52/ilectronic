@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { ArrowRight, ArrowUpRight } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, RotateCcw } from 'lucide-react'
 import { ProductGrid } from '../components/catalog/ProductGrid'
 import { CommandSearchBar } from '../components/search/CommandSearchBar'
 import { InlineRagPanel } from '../components/search/InlineRagPanel'
@@ -9,8 +9,10 @@ import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { CategoryIcon } from '../components/ui/CategoryIcon'
 import { OfflineBanner } from '../components/ui/OfflineBanner'
+import { useAuth } from '../context/authContextDef'
 import { useChat } from '../context/chatContextDef'
 import { useHealth } from '../context/healthContextDef'
+import { useSearchHistory } from '../hooks/useSearchHistory'
 import {
   chatAdvisor,
   getCategories,
@@ -26,6 +28,7 @@ import type {
   Product,
   QueryResponse,
   RetrievalMethod,
+  SearchHistoryItem,
 } from '../types/api'
 
 const CATEGORY_METADATA: Record<string, { label: string; subtitle: string }> = {
@@ -63,14 +66,56 @@ const DEFAULT_CATEGORIES: {
   ...CATEGORY_METADATA[category],
 }))
 
+function parseMethodParam(raw: string | null): RetrievalMethod {
+  if (raw === 'bm25' || raw === 'tfidf' || raw === 'dense' || raw === 'hybrid') {
+    return raw
+  }
+  return 'hybrid'
+}
+
+function parseMaxPriceValue(raw?: string | null): number | undefined {
+  if (!raw || !raw.trim()) return undefined
+  const num = Number(raw)
+  return !Number.isNaN(num) && num > 0 ? num : undefined
+}
+
+function prettyCategoryLabel(category: string) {
+  return (
+    CATEGORY_METADATA[category.toLowerCase()]?.label ??
+    category
+      .replace(/[_-]+/g, ' ')
+      .replace(/\b\w/g, (m) => m.toUpperCase())
+  )
+}
+
 export function HomePage() {
   const { health, isOnline, refreshHealth } = useHealth()
+  const { isAuthenticated, openAuthModal } = useAuth()
   const { openDrawer } = useChat()
+  const {
+    items: recentSearches,
+    latestSearch,
+    isLoading: isLoadingHistory,
+    isClearing: isClearingHistory,
+    refreshHistory,
+    deleteEntry: deleteSearchEntry,
+    clearAll: clearAllSearchHistory,
+  } = useSearchHistory(12)
+
   const [searchParams, setSearchParams] = useSearchParams()
   const sessionIdRef = useRef<string>(generateSessionId())
 
   const [query, setQuery] = useState(() => searchParams.get('q') ?? '')
-  const [method, setMethod] = useState<RetrievalMethod>('hybrid')
+  const [method, setMethod] = useState<RetrievalMethod>(() =>
+    parseMethodParam(searchParams.get('method'))
+  )
+  const [category, setCategory] = useState(
+    () => searchParams.get('category') ?? ''
+  )
+  const [maxPrice, setMaxPrice] = useState(
+    () => searchParams.get('max_price') ?? ''
+  )
+
   const [result, setResult] = useState<QueryResponse | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [queryError, setQueryError] = useState<string | null>(null)
@@ -110,9 +155,16 @@ export function HomePage() {
   }, [loadStorefront])
 
   const executeQuery = useCallback(
-    async (q: string, activeMethod: RetrievalMethod) => {
+    async (
+      q: string,
+      activeMethod: RetrievalMethod,
+      filters?: { category?: string; maxPrice?: string }
+    ) => {
       const trimmed = q.trim()
       if (!trimmed) return
+
+      const activeCategory = filters?.category?.trim() || undefined
+      const activeMaxPrice = parseMaxPriceValue(filters?.maxPrice)
 
       setIsLoading(true)
       setQueryError(null)
@@ -124,9 +176,14 @@ export function HomePage() {
           session_id: sessionIdRef.current,
           method: activeMethod,
           top_k: 12,
+          category: activeCategory,
+          max_price: activeMaxPrice,
         })
         setResult(res)
         setMethod(res.method ?? activeMethod)
+        if (isAuthenticated) {
+          refreshHistory()
+        }
       } catch (err) {
         setQueryError(
           err instanceof Error
@@ -138,29 +195,88 @@ export function HomePage() {
         setIsLoading(false)
       }
     },
-    []
+    [isAuthenticated, refreshHistory]
+  )
+
+  const syncSearchUrl = useCallback(
+    (
+      nextQuery: string,
+      nextMethod: RetrievalMethod,
+      nextCategory: string,
+      nextMaxPrice: string
+    ) => {
+      const params = new URLSearchParams()
+      params.set('q', nextQuery)
+      if (nextMethod && nextMethod !== 'hybrid') params.set('method', nextMethod)
+      if (nextCategory.trim()) params.set('category', nextCategory.trim())
+      if (nextMaxPrice.trim()) params.set('max_price', nextMaxPrice.trim())
+      setSearchParams(params, { replace: true })
+    },
+    [setSearchParams]
   )
 
   const urlQuery = searchParams.get('q')
+  const urlMethod = searchParams.get('method')
+  const urlCategory = searchParams.get('category') ?? ''
+  const urlMaxPrice = searchParams.get('max_price') ?? ''
+  const lastExecutedUrlKeyRef = useRef<string | null>(null)
+
   useEffect(() => {
     const trimmed = urlQuery?.trim()
     if (!trimmed) return
 
+    const urlKey = `${trimmed}|${urlMethod ?? ''}|${urlCategory}|${urlMaxPrice}`
+    if (lastExecutedUrlKeyRef.current === urlKey) return
+    lastExecutedUrlKeyRef.current = urlKey
+
+    const resolvedMethod = parseMethodParam(urlMethod)
     const timer = window.setTimeout(() => {
       setQuery(trimmed)
-      executeQuery(trimmed, method)
+      setMethod(resolvedMethod)
+      setCategory(urlCategory)
+      setMaxPrice(urlMaxPrice)
+      executeQuery(trimmed, resolvedMethod, {
+        category: urlCategory,
+        maxPrice: urlMaxPrice,
+      })
     }, 0)
 
     return () => window.clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [urlQuery])
+  }, [urlQuery, urlMethod, urlCategory, urlMaxPrice, executeQuery])
 
   const handleCommandSubmit = (
     submittedQuery: string,
-    chosenMethod: RetrievalMethod
+    chosenMethod: RetrievalMethod,
+    filters?: { category?: string; maxPrice?: string }
   ) => {
-    setSearchParams({ q: submittedQuery }, { replace: true })
-    executeQuery(submittedQuery, chosenMethod)
+    const nextCategory = filters?.category ?? category
+    const nextMaxPrice = filters?.maxPrice ?? maxPrice
+    const urlKey = `${submittedQuery.trim()}|${chosenMethod !== 'hybrid' ? chosenMethod : ''}|${nextCategory.trim()}|${nextMaxPrice.trim()}`
+    lastExecutedUrlKeyRef.current = urlKey
+    syncSearchUrl(submittedQuery.trim(), chosenMethod, nextCategory, nextMaxPrice)
+    executeQuery(submittedQuery, chosenMethod, {
+      category: nextCategory,
+      maxPrice: nextMaxPrice,
+    })
+  }
+
+  const handleResumeSearchItem = (item: SearchHistoryItem) => {
+    const restoredMethod: RetrievalMethod = item.method ?? 'hybrid'
+    const restoredCategory = item.category ?? ''
+    const restoredMaxPrice =
+      item.max_price != null && !Number.isNaN(item.max_price)
+        ? String(item.max_price)
+        : ''
+
+    setQuery(item.query)
+    setMethod(restoredMethod)
+    setCategory(restoredCategory)
+    setMaxPrice(restoredMaxPrice)
+
+    handleCommandSubmit(item.query, restoredMethod, {
+      category: restoredCategory,
+      maxPrice: restoredMaxPrice,
+    })
   }
 
   const handleMethodRequery = async (newMethod: RetrievalMethod) => {
@@ -174,6 +290,8 @@ export function HomePage() {
         query: result.query,
         method: newMethod,
         top_k: 12,
+        category: category.trim() || undefined,
+        max_price: parseMaxPriceValue(maxPrice),
       })
       setResult((prev) =>
         prev
@@ -185,6 +303,9 @@ export function HomePage() {
             }
           : prev
       )
+      if (isAuthenticated) {
+        refreshHistory()
+      }
     } catch (err) {
       setQueryError(
         err instanceof Error ? err.message : 'Failed to switch retrieval engine.'
@@ -223,6 +344,7 @@ export function HomePage() {
                 answer: ragRes.answer,
                 grounded: ragRes.grounded,
                 retrieved_products: ragRes.retrieved_products,
+                conversation_id: ragRes.conversation_id,
                 latency_ms: ragRes.latency_ms ?? prev.latency_ms,
               }
             : prev
@@ -232,6 +354,8 @@ export function HomePage() {
           query: result.query,
           method,
           top_k: 12,
+          category: category.trim() || undefined,
+          max_price: parseMaxPriceValue(maxPrice),
         })
         setResult((prev) =>
           prev
@@ -313,14 +437,76 @@ export function HomePage() {
             </p>
           </div>
 
-          <div className="mt-10">
+          {/* Last Search Quick-Resume Pill */}
+          {isAuthenticated && latestSearch && (
+            <div className="mx-auto mt-7 flex max-w-3xl justify-center">
+              <button
+                type="button"
+                onClick={() => handleResumeSearchItem(latestSearch)}
+                className="group inline-flex max-w-full cursor-pointer flex-wrap items-center justify-center gap-2 rounded-full border border-[#E5E7EB] bg-white/95 px-3.5 py-1.5 text-xs shadow-xs backdrop-blur-xs transition-all hover:border-[#111315]/35 hover:bg-white hover:shadow-sm"
+              >
+                <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] font-semibold tracking-wide text-[#6B7280] uppercase">
+                  <RotateCcw
+                    className="h-3 w-3 text-[#111315] transition-transform duration-200 group-hover:-rotate-45"
+                    strokeWidth={2}
+                  />
+                  Last Search
+                </span>
+                <span className="max-w-[220px] truncate font-medium text-[#111315] sm:max-w-[320px]">
+                  &ldquo;{latestSearch.query}&rdquo;
+                </span>
+                {latestSearch.method && (
+                  <span className="rounded-full bg-[#F3F4F6] px-2 py-0.5 font-mono text-[10px] font-medium text-[#374151] uppercase">
+                    {latestSearch.method}
+                  </span>
+                )}
+                {latestSearch.category && (
+                  <span className="rounded-full bg-[#EFF6FF] px-2 py-0.5 text-[10px] font-medium text-[#1D4ED8]">
+                    {prettyCategoryLabel(latestSearch.category)}
+                  </span>
+                )}
+                {latestSearch.max_price != null && (
+                  <span className="rounded-full bg-[#FFFBEB] px-2 py-0.5 font-mono text-[10px] font-medium text-[#B45309]">
+                    ≤ {formatPrice(latestSearch.max_price)}
+                  </span>
+                )}
+                <span className="inline-flex items-center gap-1 font-medium text-[#111315]">
+                  Resume
+                  <ArrowRight
+                    className="h-3 w-3 transition-transform group-hover:translate-x-0.5"
+                    strokeWidth={2}
+                  />
+                </span>
+              </button>
+            </div>
+          )}
+
+          <div className={isAuthenticated && latestSearch ? 'mt-5' : 'mt-10'}>
             <CommandSearchBar
               query={query}
               onQueryChange={setQuery}
               method={method}
               onMethodChange={setMethod}
+              category={category}
+              onCategoryChange={setCategory}
+              maxPrice={maxPrice}
+              onMaxPriceChange={setMaxPrice}
+              categories={categories}
               onSubmit={handleCommandSubmit}
               isLoading={isLoading}
+              isAuthenticated={isAuthenticated}
+              recentSearches={recentSearches}
+              isLoadingHistory={isLoadingHistory}
+              isClearingHistory={isClearingHistory}
+              onSelectRecentSearch={handleResumeSearchItem}
+              onDeleteRecentSearch={deleteSearchEntry}
+              onClearRecentSearches={clearAllSearchHistory}
+              onPromptSignIn={() =>
+                openAuthModal(
+                  'login',
+                  'Sign in to save recent searches and quickly resume your last search.'
+                )
+              }
             />
           </div>
 
@@ -339,7 +525,9 @@ export function HomePage() {
             <div className="mx-auto mt-6 max-w-3xl">
               <OfflineBanner
                 message={queryError}
-                onRetry={() => executeQuery(query, method)}
+                onRetry={() =>
+                  executeQuery(query, method, { category, maxPrice })
+                }
                 retrying={isLoading}
               />
             </div>
@@ -375,16 +563,31 @@ export function HomePage() {
                   grounded={result.grounded}
                   retrievedProducts={result.retrieved_products}
                   latencyMs={result.latency_ms}
+                  conversationId={result.conversation_id}
                 />
               ) : result ? (
                 <div className="space-y-5">
-                  <div className="flex items-center justify-between">
-                    <h2 className="font-display text-lg font-semibold text-[#111315]">
-                      Results for &ldquo;{result.query}&rdquo;{' '}
-                      <span className="font-normal text-[#6B7280]">
-                        ({result.results.length})
-                      </span>
-                    </h2>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="font-display text-lg font-semibold text-[#111315]">
+                        Results for &ldquo;{result.query}&rdquo;{' '}
+                        <span className="font-normal text-[#6B7280]">
+                          ({result.results.length})
+                        </span>
+                      </h2>
+                      {category && (
+                        <Badge variant="blue">
+                          {prettyCategoryLabel(category)}
+                        </Badge>
+                      )}
+                      {parseMaxPriceValue(maxPrice) != null && (
+                        <Badge variant="amber">
+                          <span className="font-mono">
+                            ≤ {formatPrice(parseMaxPriceValue(maxPrice))}
+                          </span>
+                        </Badge>
+                      )}
+                    </div>
                     <Link
                       to="/products"
                       className="inline-flex items-center gap-1 text-sm font-medium text-[#111315] hover:underline"

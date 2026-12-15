@@ -57,6 +57,7 @@ export interface QueryRequest {
   category?: string
   max_price?: number
   history?: ChatHistoryMessage[]
+  conversation_id?: string | null
 }
 
 export interface QueryResponse {
@@ -71,6 +72,7 @@ export interface QueryResponse {
   answer?: string
   grounded?: boolean
   retrieved_products: Product[]
+  conversation_id?: string | null
 }
 
 export interface SearchRequest {
@@ -93,6 +95,7 @@ export interface ChatRequest {
   query: string
   history?: ChatHistoryMessage[]
   top_k?: number
+  conversation_id?: string | null
 }
 
 export interface ChatResponse {
@@ -100,6 +103,7 @@ export interface ChatResponse {
   retrieved_products: Product[]
   grounded: boolean
   latency_ms?: number
+  conversation_id?: string | null
 }
 
 export interface ProductListParams {
@@ -166,4 +170,122 @@ export interface FeedbackResponse {
   status?: string
   recorded?: boolean
   message?: string
+}
+
+/* ─── Auth ─── */
+
+export type UserRole = 'user' | 'admin'
+
+export interface UserPublic {
+  id: string
+  email: string
+  display_name: string
+  role: UserRole
+  created_at: string
+}
+
+export interface SignupRequest {
+  email: string
+  password: string
+  display_name?: string
+}
+
+export interface LoginRequest {
+  email: string
+  password: string
+}
+
+export interface RefreshRequest {
+  refresh_token: string
+}
+
+export interface LogoutRequest {
+  refresh_token?: string | null
+  all_sessions?: boolean
+}
+
+export interface AuthResponse {
+  user: UserPublic
+  access_token: string
+  refresh_token: string
+  token_type?: string
+  expires_in: number
+}
+
+/* ─── Conversations & Chat History ─── */
+
+export interface ConversationSummary {
+  id: string
+  title: string
+  message_count: number
+  last_message_preview: string
+  created_at: string
+  updated_at: string
+}
+
+export interface ConversationListResponse {
+  total: number
+  items: ConversationSummary[]
+}
+
+export interface ChatMessageItem {
+  id: number
+  role: 'user' | 'assistant'
+  content: string
+  retrieved_products: Product[]
+  grounded?: boolean | null
+  created_at: string
+}
+
+export interface ConversationDetail {
+  id: string
+  title: string
+  created_at: string
+  updated_at: string
+  messages: ChatMessageItem[]
+}
+
+export interface ConversationCreateRequest {
+  title?: string | null
+}
+
+export interface ConversationRenameRequest {
+  title: string
+}
+
+export interface ChatStreamCallbacks {
+  onSources?: (payload: {
+    retrieved_products: Product[]
+    conversation_id?: string | null
+  }) => void
+  onToken?: (token: string) => void
+  onDone?: (payload: ChatResponse) => void
+}
+
+/* ─── Search History ─── */
+
+export interface SearchHistoryItem {
+  id: number
+  query: string
+  intent?: string | null
+  route?: string | null
+  method?: RetrievalMethod | null
+  category?: string | null
+  max_price?: number | null
+  result_count: number
+  conversation_id?: string | null
+  created_at: string
+}
+
+export interface SearchHistoryListResponse {
+  total: number
+  items: SearchHistoryItem[]
+}
+
+export interface LatestSearchResponse {
+  search: SearchHistoryItem | null
+}
+
+export interface ClearHistoryResponse {
+  deleted: number
 }

@@ -1,14 +1,18 @@
 import { useEffect } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { AuthModal } from './components/auth/AuthModal'
 import { ChatDrawer } from './components/chat/ChatDrawer'
 import { Footer } from './components/layout/Footer'
 import { Navbar } from './components/layout/Navbar'
+import { AuthProvider } from './context/AuthContext'
 import { ChatProvider } from './context/ChatContext'
 import { HealthProvider } from './context/HealthContext'
 import { ChatPage } from './pages/ChatPage'
 import { HomePage } from './pages/HomePage'
+import { LoginPage } from './pages/LoginPage'
 import { ProductDetailPage } from './pages/ProductDetailPage'
 import { ProductsPage } from './pages/ProductsPage'
+import { SignupPage } from './pages/SignupPage'
 import { StatusPage } from './pages/StatusPage'
 
 function ScrollToTop() {
@@ -37,11 +41,14 @@ function AppShell() {
           <Route path="/products/:id" element={<ProductDetailPage />} />
           <Route path="/chat" element={<ChatPage />} />
           <Route path="/status" element={<StatusPage />} />
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/signup" element={<SignupPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>
       {!isFullScreenChat && <Footer />}
       <ChatDrawer />
+      <AuthModal />
     </div>
   )
 }
@@ -51,9 +58,11 @@ export function App() {
     <BrowserRouter>
       <ScrollToTop />
       <HealthProvider>
-        <ChatProvider>
-          <AppShell />
-        </ChatProvider>
+        <AuthProvider>
+          <ChatProvider>
+            <AppShell />
+          </ChatProvider>
+        </AuthProvider>
       </HealthProvider>
     </BrowserRouter>
   )
