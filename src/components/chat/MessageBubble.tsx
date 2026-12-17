@@ -1,65 +1,14 @@
-import { Fragment } from 'react'
 import { CheckCircle2, ShieldAlert, Sparkles } from 'lucide-react'
 import type { AdvisorMessage } from '../../context/chatContextDef'
 import { formatLatency } from '../../lib/format'
 import { Badge } from '../ui/Badge'
 import { CitedProductStrip } from './CitedProductStrip'
+import { MarkdownAnswer } from './MarkdownAnswer'
 
 interface MessageBubbleProps {
   message: AdvisorMessage
   compact?: boolean
   onSelectProduct?: () => void
-}
-
-function renderFormattedText(content: string) {
-  const lines = content.split('\n')
-
-  return lines.map((line, lineIdx) => {
-    const trimmed = line.trim()
-    if (!trimmed) {
-      return <div key={lineIdx} className="h-2" />
-    }
-
-    const isBullet = /^[-*•]\s+/.test(trimmed)
-    const cleanLine = isBullet ? trimmed.replace(/^[-*•]\s+/, '') : line
-
-    const parts = cleanLine.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
-    const renderedParts = parts.map((part, i) => {
-      if (part.startsWith('**') && part.endsWith('**')) {
-        return (
-          <strong key={i} className="font-semibold text-[#111315]">
-            {part.slice(2, -2)}
-          </strong>
-        )
-      }
-      if (part.startsWith('`') && part.endsWith('`')) {
-        return (
-          <code
-            key={i}
-            className="rounded-md bg-[#F3F4F6] px-1.5 py-0.5 font-mono text-xs text-[#111315]"
-          >
-            {part.slice(1, -1)}
-          </code>
-        )
-      }
-      return <Fragment key={i}>{part}</Fragment>
-    })
-
-    if (isBullet) {
-      return (
-        <div key={lineIdx} className="flex items-start gap-2.5 pl-1">
-          <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#111315]/50" />
-          <span className="flex-1">{renderedParts}</span>
-        </div>
-      )
-    }
-
-    return (
-      <p key={lineIdx} className="leading-relaxed">
-        {renderedParts}
-      </p>
-    )
-  })
 }
 
 export function MessageBubble({
@@ -127,15 +76,12 @@ export function MessageBubble({
       {/* Editorial Answer Copy + Full-Width Single-Row Product Cards */}
       <div className="pl-0 sm:pl-9.5">
         {hasContent ? (
-          <div className="max-w-3xl space-y-2 text-[15px] leading-relaxed text-[#1F2937]">
-            {renderFormattedText(message.content)}
-            {isStreaming && (
-              <span
-                aria-hidden="true"
-                className="inline-block h-4 w-1.5 animate-pulse rounded-xs bg-[#111315] align-middle"
-              />
-            )}
-          </div>
+          <MarkdownAnswer
+            content={message.content}
+            compact={compact}
+            isStreaming={isStreaming}
+            className="max-w-3xl"
+          />
         ) : isStreaming ? (
           <div className="inline-flex items-center gap-2 rounded-full border border-[#E5E7EB] bg-[#FAFAFB] px-4 py-2 text-xs font-medium text-[#4B5563]">
             <span className="h-1.5 w-1.5 animate-ping rounded-full bg-[#111315]" />

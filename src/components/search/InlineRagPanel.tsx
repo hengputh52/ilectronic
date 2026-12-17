@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useChat } from '../../context/chatContextDef'
 import type { Product } from '../../types/api'
 import { CitedProductStrip } from '../chat/CitedProductStrip'
+import { MarkdownAnswer } from '../chat/MarkdownAnswer'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Panel } from '../ui/Panel'
@@ -89,9 +90,7 @@ export function InlineRagPanel({
         </div>
 
         <div className="p-6">
-          <p className="text-[15px] leading-relaxed text-[#1F2937] whitespace-pre-line">
-            {answer}
-          </p>
+          <MarkdownAnswer content={answer} />
         </div>
       </Panel>
 
