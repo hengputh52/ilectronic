@@ -6,33 +6,70 @@ import {
   Cpu,
   Database,
   Gauge,
+  LogOut,
   RefreshCw,
+  ShieldAlert,
 } from 'lucide-react'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { OfflineBanner } from '../components/ui/OfflineBanner'
 import { Panel } from '../components/ui/Panel'
 import { Skeleton } from '../components/ui/Skeleton'
+import { useAuth } from '../context/authContextDef'
 import { useHealth } from '../context/healthContextDef'
-import { getAnalytics, getModelInfo } from '../lib/api'
+import { ApiError, getAnalytics, getModelInfo } from '../lib/api'
 import { formatConfidence, formatLatency } from '../lib/format'
 import type { AnalyticsResponse, ModelInfoResponse } from '../types/api'
 
 export function StatusPage() {
   const { health, isOnline, refreshHealth } = useHealth()
+  const { isAuthenticated, user, logout } = useAuth()
   const [modelInfo, setModelInfo] = useState<ModelInfoResponse | null>(null)
   const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [authNotice, setAuthNotice] = useState<string | null>(null)
+  const [signingOut, setSigningOut] = useState(false)
 
   const loadTelemetry = useCallback(async () => {
     setLoading(true)
     setError(null)
+    setAuthNotice(null)
     try {
       await refreshHealth()
-      const [mRes, aRes] = await Promise.all([getModelInfo(), getAnalytics()])
-      setModelInfo(mRes)
-      setAnalytics(aRes)
+      const [modelRes, analyticsRes] = await Promise.allSettled([
+        getModelInfo(),
+        getAnalytics(),
+      ])
+
+      if (modelRes.status === 'fulfilled') {
+        setModelInfo(modelRes.value)
+      }
+
+      if (analyticsRes.status === 'fulfilled') {
+        setAnalytics(analyticsRes.value)
+      } else {
+        setAnalytics(null)
+        const err = analyticsRes.reason
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          setAuthNotice(err.message || 'Admin privileges required to view analytics.')
+        } else {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Unable to load ML model and analytics status.'
+          )
+        }
+      }
+
+      if (modelRes.status === 'rejected' && analyticsRes.status === 'fulfilled') {
+        const err = modelRes.reason
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load active model metadata.'
+        )
+      }
     } catch (err) {
       setError(
         err instanceof Error
@@ -49,7 +86,16 @@ export function StatusPage() {
       loadTelemetry()
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [loadTelemetry])
+  }, [loadTelemetry, isAuthenticated, user?.role])
+
+  const handleSignOut = async () => {
+    setSigningOut(true)
+    try {
+      await logout()
+    } finally {
+      setSigningOut(false)
+    }
+  }
 
   const searchCount = analytics?.intent_distribution?.search ?? 0
   const infoCount = analytics?.intent_distribution?.info ?? 0
@@ -88,6 +134,57 @@ export function StatusPage() {
           </Button>
         </div>
       </div>
+
+      {authNotice && (
+        <div
+          role="alert"
+          className="flex flex-col gap-3 rounded-2xl border border-[#E5E7EB] bg-[#FAFAFB] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-3">
+            <ShieldAlert
+              className="mt-0.5 h-4 w-4 shrink-0 text-[#B45309]"
+              strokeWidth={1.75}
+            />
+            <div className="space-y-0.5">
+              <p className="text-sm font-medium text-[#111315]">
+                Admin Access Required for Analytics
+              </p>
+              <p className="text-xs text-[#4B5563]">
+                {authNotice}{' '}
+                {isAuthenticated
+                  ? `Signed in as ${user?.email ?? 'a regular user'} (${user?.role ?? 'user'}). Sign out to access local analytics without an admin token, or promote this account to admin.`
+                  : 'Sign in with an admin account to view protected analytics.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {isAuthenticated && (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={handleSignOut}
+                disabled={signingOut}
+              >
+                <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
+                {signingOut ? 'Signing out...' : 'Sign out'}
+              </Button>
+            )}
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={loadTelemetry}
+              disabled={loading}
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
+                strokeWidth={1.75}
+              />
+              Retry
+            </Button>
+          </div>
+        </div>
+      )}
 
       {error && (
         <OfflineBanner
