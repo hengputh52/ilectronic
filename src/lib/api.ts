@@ -856,20 +856,15 @@ export async function streamChatAdvisor(
       parsed = JSON.parse(rawData) as Record<string, unknown>
     } catch {
       if (eventName === 'fallback') {
-      accumulatedText = ''
-      usedFallback = true
-      provider = 'fallback'
-      callbacks?.onFallback?.({
-        reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
-        failed_provider:
-          typeof parsed.failed_provider === 'string'
-            ? parsed.failed_provider
-            : undefined,
-      })
-      return
-    }
-
-    if (eventName === 'token') {
+        accumulatedText = ''
+        usedFallback = true
+        provider = 'fallback'
+        callbacks?.onFallback?.({
+          reason: rawData || undefined,
+        })
+        return
+      }
+      if (eventName === 'token') {
         accumulatedText += rawData
         callbacks?.onToken?.(rawData)
       }
