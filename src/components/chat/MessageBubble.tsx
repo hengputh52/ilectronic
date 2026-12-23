@@ -49,6 +49,11 @@ export function MessageBubble({
           <Badge variant="blue" dot>
             Streaming
           </Badge>
+        ) : message.used_fallback ? (
+          <Badge variant="warning">
+            <ShieldAlert className="h-3 w-3" strokeWidth={1.75} />
+            Catalog Fallback
+          </Badge>
         ) : (
           message.grounded !== undefined && (
             <Badge variant={message.grounded ? 'emerald' : 'warning'}>

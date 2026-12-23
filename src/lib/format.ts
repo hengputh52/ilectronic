@@ -46,8 +46,11 @@ export function decodeProductId(encodedId: string): string {
 
 export function formatScore(score?: number | null): string | null {
   if (score === null || score === undefined || Number.isNaN(score)) return null
-  if (score <= 1 && score >= 0) {
+  if (score >= 0 && score <= 1) {
     return `${(score * 100).toFixed(0)}%`
+  }
+  if (score > 1 && score <= 1.5) {
+    return '100%'
   }
   return score.toFixed(2)
 }

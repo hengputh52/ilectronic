@@ -104,6 +104,9 @@ export interface ChatResponse {
   grounded: boolean
   latency_ms?: number
   conversation_id?: string | null
+  used_fallback?: boolean
+  provider?: string | null
+  refused?: boolean
 }
 
 export interface ProductListParams {
@@ -259,6 +262,7 @@ export interface ChatStreamCallbacks {
     conversation_id?: string | null
   }) => void
   onToken?: (token: string) => void
+  onFallback?: (payload: { reason?: string; failed_provider?: string }) => void
   onDone?: (payload: ChatResponse) => void
 }
 

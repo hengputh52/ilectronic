@@ -751,6 +751,9 @@ export async function chatAdvisor(payload: ChatRequest): Promise<ChatResponse> {
     latency_ms: typeof data.latency_ms === 'number' ? data.latency_ms : elapsed,
     conversation_id:
       typeof data.conversation_id === 'string' ? data.conversation_id : null,
+    used_fallback: Boolean(data.used_fallback),
+    provider: typeof data.provider === 'string' ? data.provider : null,
+    refused: Boolean(data.refused),
   }
 }
 
@@ -805,6 +808,9 @@ export async function streamChatAdvisor(
       latency_ms: performance.now() - started,
       conversation_id:
         typeof data.conversation_id === 'string' ? data.conversation_id : null,
+      used_fallback: Boolean(data.used_fallback),
+      provider: typeof data.provider === 'string' ? data.provider : null,
+      refused: Boolean(data.refused),
     }
     callbacks?.onSources?.({
       retrieved_products: normalized.retrieved_products,
@@ -820,6 +826,9 @@ export async function streamChatAdvisor(
   let accumulatedText = ''
   let retrievedProducts: Product[] = []
   let grounded = false
+  let usedFallback = false
+  let provider: string | null = null
+  let refused = false
   let conversationId: string | null = payload.conversation_id ?? null
   let doneReceived = false
 
@@ -846,7 +855,21 @@ export async function streamChatAdvisor(
     try {
       parsed = JSON.parse(rawData) as Record<string, unknown>
     } catch {
-      if (eventName === 'token') {
+      if (eventName === 'fallback') {
+      accumulatedText = ''
+      usedFallback = true
+      provider = 'fallback'
+      callbacks?.onFallback?.({
+        reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
+        failed_provider:
+          typeof parsed.failed_provider === 'string'
+            ? parsed.failed_provider
+            : undefined,
+      })
+      return
+    }
+
+    if (eventName === 'token') {
         accumulatedText += rawData
         callbacks?.onToken?.(rawData)
       }
@@ -867,6 +890,20 @@ export async function streamChatAdvisor(
       callbacks?.onSources?.({
         retrieved_products: retrievedProducts,
         conversation_id: conversationId,
+      })
+      return
+    }
+
+    if (eventName === 'fallback') {
+      accumulatedText = ''
+      usedFallback = true
+      provider = 'fallback'
+      callbacks?.onFallback?.({
+        reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
+        failed_provider:
+          typeof parsed.failed_provider === 'string'
+            ? parsed.failed_provider
+            : undefined,
       })
       return
     }
@@ -895,6 +932,15 @@ export async function streamChatAdvisor(
       if (typeof parsed.grounded === 'boolean') {
         grounded = parsed.grounded
       }
+      if (typeof parsed.used_fallback === 'boolean') {
+        usedFallback = parsed.used_fallback
+      }
+      if (typeof parsed.provider === 'string') {
+        provider = parsed.provider
+      }
+      if (typeof parsed.refused === 'boolean') {
+        refused = parsed.refused
+      }
       if (Array.isArray(parsed.retrieved_products)) {
         retrievedProducts = parsed.retrieved_products.map((item) =>
           normalizeProduct(item as Record<string, unknown>)
@@ -906,6 +952,9 @@ export async function streamChatAdvisor(
         grounded,
         latency_ms: performance.now() - started,
         conversation_id: conversationId,
+        used_fallback: usedFallback,
+        provider,
+        refused,
       })
       return
     }
@@ -961,6 +1010,9 @@ export async function streamChatAdvisor(
     grounded,
     latency_ms: performance.now() - started,
     conversation_id: conversationId,
+    used_fallback: usedFallback,
+    provider,
+    refused,
   }
 
   if (!doneReceived) {

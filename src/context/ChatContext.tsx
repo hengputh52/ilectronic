@@ -330,6 +330,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                 )
               )
             },
+            onFallback: () => {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? { ...m, content: '', used_fallback: true, provider: 'fallback' }
+                    : m
+                )
+              )
+            },
             onToken: (token) => {
               receivedAnyToken = true
               setMessages((prev) =>
@@ -352,10 +361,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                         ...m,
                         content: finalRes.answer || m.content,
                         grounded: finalRes.grounded,
-                        retrieved_products:
-                          finalRes.retrieved_products.length > 0
-                            ? finalRes.retrieved_products
-                            : m.retrieved_products,
+                        used_fallback: finalRes.used_fallback,
+                        provider: finalRes.provider,
+                        retrieved_products: Array.isArray(finalRes.retrieved_products)
+                          ? finalRes.retrieved_products
+                          : m.retrieved_products,
                         latency_ms: finalRes.latency_ms,
                         timestamp: nowStamp(),
                         isStreaming: false,
@@ -419,6 +429,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                         ...m,
                         content: fallbackRes.answer,
                         grounded: fallbackRes.grounded,
+                        used_fallback: fallbackRes.used_fallback,
+                        provider: fallbackRes.provider,
                         retrieved_products: fallbackRes.retrieved_products,
                         latency_ms: fallbackRes.latency_ms,
                         timestamp: nowStamp(),

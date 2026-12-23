@@ -6,6 +6,8 @@ export interface AdvisorMessage {
   role: 'user' | 'assistant'
   content: string
   grounded?: boolean
+  used_fallback?: boolean
+  provider?: string | null
   retrieved_products?: Product[]
   latency_ms?: number
   timestamp: string
